@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>PDA Zone Scanner</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #111827; color: #f9fafb; padding: 12px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tab-btn { flex: 1; padding: 12px; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; background: #374151; color: #d1d5db; cursor: pointer; }
+    .tab-btn.active { background: #2563eb; color: #ffffff; }
+    .card { background: #1f2937; padding: 16px; border-radius: 12px; margin-bottom: 14px; }
+    input[type="text"], textarea { width: 100%; padding: 14px; font-size: 18px; border-radius: 8px; border: 2px solid #4b5563; background: #111827; color: #fff; outline: none; }
+    input[type="text"]:focus { border-color: #3b82f6; }
+    .result-box { text-align: center; padding: 28px 16px; border-radius: 12px; margin-top: 14px; display: none; }
+    .zone-title { font-size: 40px; font-weight: 900; letter-spacing: 2px; margin-bottom: 8px; }
+    .item-code { font-size: 18px; opacity: 0.9; font-weight: bold; }
+    .CHILLER { background: #0284c7; color: #fff; }
+    .FROZEN { background: #7c3aed; color: #fff; }
+    .AMBIENT { background: #059669; color: #fff; }
+    .UNKNOWN { background: #dc2626; color: #fff; }
+    .assign-btns { display: flex; gap: 8px; margin-top: 16px; }
+    .assign-btn { flex: 1; padding: 14px 6px; border: none; border-radius: 8px; font-size: 15px; font-weight: bold; color: #fff; cursor: pointer; }
+    .btn-chiller { background: #0369a1; border: 2px solid #7dd3fc; }
+    .btn-frozen { background: #5b21b6; border: 2px solid #c4b5fd; }
+    .btn-ambient { background: #047857; border: 2px solid #6ee7b7; }
+    .btn-save { width: 100%; padding: 14px; background: #10b981; color: #fff; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; margin-top: 10px; cursor: pointer; }
+    .btn-clear { width: 100%; padding: 12px; background: #ef4444; color: #fff; border: none; border-radius: 8px; font-size: 14px; font-weight: bold; margin-top: 10px; cursor: pointer; }
+    .stats { text-align: center; color: #9ca3af; font-size: 14px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('scan')">স্ক্যান (Scan)</button>
+    <button class="tab-btn" onclick="switchTab('db')">ডাটাবেস (Database)</button>
+  </div>
+
+  <!-- Scan Tab -->
+  <div id="scan-tab">
+    <div class="card">
+      <input type="text" id="barcodeInput" placeholder="বারকোড স্ক্যান করুন..." autofocus autocomplete="off">
+      
+      <div id="resultBox" class="result-box">
+        <div id="zoneText" class="zone-title"></div>
+        <div id="codeText" class="item-code"></div>
+        
+        <div id="unknownActions" style="display:none;">
+          <p style="margin-top:10px; font-size:14px;">নতুন আইটেম! জোন সিলেক্ট করে সেভ করুন:</p>
+          <div class="assign-btns">
+            <button class="assign-btn btn-chiller" onclick="quickSave('CHILLER')">CHILLER</button>
+            <button class="assign-btn btn-frozen" onclick="quickSave('FROZEN')">FROZEN</button>
+            <button class="assign-btn btn-ambient" onclick="quickSave('AMBIENT')">AMBIENT</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="stats" id="totalCount">মোট সেভ করা আইটেম: 0</div>
+  </div>
+
+  <!-- Database Tab -->
+  <div id="db-tab" style="display:none;">
+    <div class="card">
+      <p style="margin-bottom:8px; font-size:14px; color:#d1d5db;">Excel থেকে <b>Barcode</b> এবং <b>Zone</b> কপি করে নিচে পেস্ট করুন (প্রতি লাইনে একটি করে):</p>
+      <textarea id="bulkInput" rows="8" placeholder="উদাহরণ:&#10;6281001234567	CHILLER&#10;6281007654321	FROZEN&#10;6281009998887	AMBIENT"></textarea>
+      <button class="btn-save" onclick="bulkSave()">সব সেভ করুন (Save All)</button>
+      <button class="btn-clear" onclick="clearDB()">সব ডাটা মুছুন (Clear All)</button>
+    </div>
+  </div>
+
+  <script>
+    let db = JSON.parse(localStorage.getItem('pda_zone_db') || '{}');
+    let lastScanned = '';
+
+    const input = document.getElementById('barcodeInput');
+    const resultBox = document.getElementById('resultBox');
+    const zoneText = document.getElementById('zoneText');
+    const codeText = document.getElementById('codeText');
+    const unknownActions = document.getElementById('unknownActions');
+
+    function updateCount() {
+      document.getElementById('totalCount').innerText = 'মোট সেভ করা আইটেম: ' + Object.keys(db).length;
+    }
+    updateCount();
+
+    function beep(freq, duration) {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        osc.frequency.value = freq;
+        osc.connect(ctx.destination);
+        osc.start();
+        setTimeout(() => osc.stop(), duration);
+      } catch (e) {}
+    }
+
+    function checkBarcode(code) {
+      code = code.trim().toUpperCase();
+      if (!code) return;
+      lastScanned = code;
+      resultBox.style.display = 'block';
+      codeText.innerText = 'Barcode: ' + code;
+
+      if (db[code]) {
+        const zone = db[code];
+        resultBox.className = 'result-box ' + zone;
+        zoneText.innerText = zone;
+        unknownActions.style.display = 'none';
+        beep(900, 120);
+      } else {
+        resultBox.className = 'result-box UNKNOWN';
+        zoneText.innerText = 'পাওয়া যায়নি!';
+        unknownActions.style.display = 'block';
+        beep(300, 300);
+      }
+      input.value = '';
+      input.focus();
+    }
+
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        checkBarcode(input.value);
+      }
+    });
+
+    function quickSave(zone) {
+      if (!lastScanned) return;
+      db[lastScanned] = zone;
+      localStorage.setItem('pda_zone_db', JSON.stringify(db));
+      updateCount();
+      checkBarcode(lastScanned);
+    }
+
+    function bulkSave() {
+      const lines = document.getElementById('bulkInput').value.split('\n');
+      let count = 0;
+      lines.forEach(line => {
+        const parts = line.trim().split(/[\t, ]+/);
+        if (parts.length >= 2) {
+          const code = parts[0].toUpperCase();
+          const zone = parts[1].toUpperCase();
+          if (['CHILLER', 'FROZEN', 'AMBIENT'].includes(zone)) {
+            db[code] = zone;
+            count++;
+          }
+        }
+      });
+      localStorage.setItem('pda_zone_db', JSON.stringify(db));
+      updateCount();
+      document.getElementById('bulkInput').value = '';
+      alert(count + ' টি আইটেম সফলভাবে সেভ হয়েছে!');
+      switchTab('scan');
+    }
+
+    function clearDB() {
+      if (confirm('আপনি কি নিশ্চিত সব ডাটা মুছে ফেলতে চান?')) {
+        db = {};
+        localStorage.removeItem('pda_zone_db');
+        updateCount();
+        alert('সব ডাটা মুছে ফেলা হয়েছে।');
+      }
+    }
+
+    function switchTab(tab) {
+      document.getElementById('scan-tab').style.display = tab === 'scan' ? 'block' : 'none';
+      document.getElementById('db-tab').style.display = tab === 'db' ? 'block' : 'none';
+      document.querySelectorAll('.tab-btn').forEach((b, i) => {
+        b.classList.toggle('active', (tab === 'scan' && i === 0) || (tab === 'db' && i === 1));
+      });
+      if (tab === 'scan') setTimeout(() => input.focus(), 100);
+    }
+
+    document.addEventListener('click', (e) => {
+      if (document.getElementById('scan-tab').style.display !== 'none' && e.target.tagName !== 'BUTTON') {
+        input.focus();
+      }
+    });
+  </script>
+</body>
+</html>
